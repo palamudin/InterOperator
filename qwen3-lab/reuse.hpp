@@ -2,9 +2,15 @@
 #include "model.hpp"
 #include <string>
 namespace io {
-enum class Order { serial, matrix, tile, once, panel, single };
+enum class Order { serial, matrix, tile, once, panel, single, reload, share, nohint };
 inline const char *name(Order m) {
     switch (m) {
+    case Order::reload:
+        return "reload";
+    case Order::share:
+        return "share";
+    case Order::nohint:
+        return "nohint";
     case Order::serial:
         return "serial";
     case Order::matrix:
@@ -62,6 +68,17 @@ struct Window {
         const X *x[8];
         for (int r = 0; r < n; r++)
             x[r] = &slots[r].w.input;
+        if (mode == Order::share || mode == Order::reload || mode == Order::nohint) {
+            if (n % 2)
+                throw std::invalid_argument("paired kernels need an even width");
+            for (int r = 0; r < n; r++)
+                std::fill_n(out[r], m.count, 0.0f);
+            PairKernel *kernel = mode == Order::reload   ? pair_reload
+                                 : mode == Order::nohint ? pair_plain
+                                                         : pair_share;
+            kernel(m.data, x, out, n, m.blocks(), m.tiles());
+            return;
+        }
         if (mode == Order::matrix) {
             for (int r = 0; r < n; r++)
                 m.run(*x[r], out[r], 4, nullptr, 1, false, panel_t0);

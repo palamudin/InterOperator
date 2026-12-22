@@ -45,6 +45,20 @@ inline std::vector<int> tokens(const char *file, bool allow_breaks = false) {
     return ids;
 }
 
+// In preflight checks, make a missing store visible even when an earlier plan
+// populated the same positions. Keep only the genuine, shared prompt prefix.
+inline void invalidate_suffix(Decoder &d, int start) {
+    if (start < 0 || start > d.capacity)
+        throw std::runtime_error("invalid prefix");
+    for (int il = 0; il < LAYERS; il++) {
+        auto offset = size_t(il * d.capacity + start) * D;
+        auto count = size_t(d.capacity - start) * D;
+        std::fill_n(d.keys.data() + offset, count, NAN);
+        std::fill_n(d.values.data() + offset, count, NAN);
+    }
+    std::fill(d.logits.begin(), d.logits.end(), NAN);
+}
+
 inline int sample(int t) {
     // Fixed token stream for replay. The same IDs and positions go to each plan.
     constexpr int text[] = {12522, 5193, 264,   882, 11,  1052, 572,   264, 2613,

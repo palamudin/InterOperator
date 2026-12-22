@@ -105,6 +105,7 @@ int main(int argc, char **argv) try {
         expected[0] = first;
         auto keys = d.keys, values = d.values, logits = d.logits;
         for (int width : modes) {
+            invalidate_suffix(d, 0);
             w.prime(ids, width);
             int pred = d.forward(ids.back(), n - 1, w.pl, 1);
             if (pred != first || !same(keys, d.keys) || !same(values, d.values) ||

@@ -120,6 +120,9 @@ int main(int argc, char **argv) try {
     std::fprintf(stderr, "\n");
     for (int width : widths)
         if (width != 1) {
+            invalidate_suffix(d, int(prompt.size()) - 1);
+            for (auto &s : w.slots)
+                std::fill(s.logits.begin(), s.logits.end(), NAN);
             auto test = generate(w, prompt, steps, width, nullptr, &ref);
             if (test.sequence != baseline.sequence)
                 throw std::runtime_error("changed greedy output");

@@ -28,6 +28,12 @@ RUNS = {
         f"greedy-{name}": f"speculate fixtures/{name}.ids 48 11 {seed} 1 4 8"
         for seed, name in enumerate(("repeat", "code", "prose", "rows", "edit"), 3813)
     },
+    **{f"pair-{n}": f"reuse {n} 17 32 {4215 + n} panel reload share nohint" for n in (2, 4, 8)},
+    **{f"confirm-pair-{n}": f"reuse {n} 33 128 {5213 + n} panel reload share" for n in (2, 4, 8)},
+    **{f"scale-{n}": f"scale {n} 27 4 48 {7861 + n}" for n in (2, 3, 4)},
+    **{f"spin-{n}": f"scale {n} 27 4 48 {8163 + n}" for n in (2, 3, 4)},
+    **{f"chain-{n}": f"scale {n} 23 4 48 {8567 + n} chain" for n in (2, 3, 4)},
+    "spin-chain-2": "scale 2 33 4 48 9063 chain",
     "stream": "pipeline-ref fixtures/code.ids 21 8642 12",
     "prefill": "pipeline-ref fixtures/edit.ids 13 7655 0",
     "stream-repeat": "pipeline-ref fixtures/prose.ids 25 9127 16",
@@ -37,7 +43,7 @@ RUNS = {
 def command(spec, model, rounds=None):
     program, *args = spec.split()
     if rounds is not None:
-        at = {"run": 2, "reuse": 1, "speculate": 2, "pipeline-ref": 1}[program]
+        at = {"run": 2, "reuse": 1, "scale": 1, "speculate": 2, "pipeline-ref": 1}[program]
         args[at] = str(rounds)
     return ["./" + program, model, *args]
 
@@ -63,6 +69,11 @@ def main():
         p.error("provide a workload or use --list")
     cmd = command(RUNS[args.workload], args.model, args.rounds)
     env = os.environ.copy()
+    if cmd[0] == "./scale":
+        env.setdefault("OMP_PROC_BIND", "close")
+        env.setdefault("OMP_PLACES", "cores")
+        env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+        env["GOMP_SPINCOUNT"] = "10000" if args.workload.startswith("spin-") else "0"
     if cmd[0] == "./pipeline-ref":
         if not args.ref:
             p.error("supply --ref for the llama.cpp comparison")

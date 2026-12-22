@@ -31,7 +31,7 @@ python3 demo.py model.gguf model.io8 'Why does a metal spoon feel cold?' --steps
 python3 demo.py model.gguf model.io8 'Repeat red green blue five times.' --width 4
 ```
 
-The text demo uses the GGUF's byte-level BPE vocabulary and a single user turn with an empty thinking block. It runs prompt groups of up to eight tokens and defaults to one ordinary greedy choice at a time. `--width 4` asks it to verify up to three guesses from prior text. Use `--prefill 1 --width 1` to disable both forms of grouping. Python handles input and display. The C++ process owns the full generation loop. Its timer excludes loading, tokenization and printing.
+The text demo uses the GGUF's byte-level BPE vocabulary and a single user turn with an empty thinking block. It runs prompt groups of up to eight tokens and defaults to one ordinary greedy choice at a time. `--width 4` asks it to verify up to three guesses from prior text. Use `--prefill 1 --width 1` to disable both forms of grouping. Python handles input and display. The C++ process owns the full generation loop. The benchmark timers exclude loading, tokenization and printing.
 
 ### Repeat a measurement
 
@@ -44,7 +44,7 @@ python3 report.py local-edit.csv
 python3 verify.py --model model.io8
 ```
 
-Pin a run with `--cpu 2` if CPU 2 is available to your process. For the three-thread pilot use a CPU list with three distinct cores. The manifest in [replay.py](replay.py) preserves the original schedule order, seed and round count. For the optional `pipeline-ref` runs, follow the [reference setup](#reference-check) and pass `--ref ref`. A fresh run can differ substantially on another host.
+Pin a run with `--cpu 2` if CPU 2 is available to your process. For the three-thread pilot use a CPU list with three distinct cores. For the team tests, use the [thread placement instructions](results/README.md#thread-count-and-synchronization). The manifest in [replay.py](replay.py) preserves the original schedule order, seed and round count. For the optional `pipeline-ref` runs, follow the [reference setup](#reference-check) and pass `--ref ref`. A fresh run can differ substantially on another host.
 
 ## Inside the kernel
 
@@ -89,7 +89,7 @@ objdump -d -M intel --disassemble=panel_t0 run
 | `a0`, `a4`, `a4x`, `a4all` | Handwritten assembly equivalents of `plain`, `p4`, `carry4` and `all4`. |
 | `a4t1`, `a4nta`, `a4scale` | Change the hints for the weight codes, or issue only the scale-line hint. The scale line always gets T0 in these three plans. |
 
-The number after `p` or `a` gives the lead in panels. Extra stripe copies take about 268 MiB per distinct width. They are prepared before timing.
+The number after `p` or `a` gives the lead in panels. Extra stripe copies take about 268 MiB per distinct width across the 28 layers. They are prepared before timing.
 
 ### Several known inputs
 
@@ -108,6 +108,14 @@ The number after `p` or `a` gives the lead in panels. Extra stripe copies take a
 | `tile`, `once` | Apply 32 output rows to every input. These slices span 34, 68 or 102 KiB. `once` only prefetches on the first input. |
 | `panel` | Apply each 1,088-byte panel to all inputs. Hint on the first input. Subsequent inputs can reread those bytes from cache. |
 
+The even-width [pair test](pair.S) applies one vector of weight bytes to two inputs. Compare `reload` with `share` to isolate the cost of loading the same bytes again. `nohint` drops the prefetch instructions from `share`. The [measurements](results/README.md#load-the-same-bytes-twice-or-keep-them-in-a-register) show why fewer instructions can leave throughput unchanged.
+
+```sh
+./reuse model.io8 4 9 128 5217 panel reload share
+objdump -d -M intel --disassemble=pair_share reuse
+objdump -d -M intel --disassemble=pair_reload reuse
+```
+
 ### Unknown next tokens
 
 [speculate.cpp](speculate.cpp) looks for the longest suffix of 2–16 tokens that appeared earlier in the prompt or output, preferring the most recent match. It copies the continuation, cycling over a repeated pattern when needed. A width of four means one confirmed input and at most three guesses. The decoder scores them together and accepts only the consecutive guesses that agree with greedy decoding. At the first mismatch, it emits the model's choice and discards everything after it. If every guess matches, a final score vector can give one extra token.
@@ -118,6 +126,20 @@ The next pass overwrites stale K/V entries. Causal attention reads only up to th
 ./speculate model.io8 fixtures/edit.ids 48 11 3817 1 4 8
 ./speculate model.io8 fixtures/edit.ids 48 --generate 8 4
 ```
+
+### Follow the work across operators
+
+[scale.cpp](scale.cpp) repeats the same known inputs with one thread, a team that splits each operation separately, and optionally a team that stays together for a complete token. All variants use the same AVX2 `a4` dot products. In [team.hpp](team.hpp), a worker owns each group of two queries and their shared key/value head. It can finish those projections and start the corresponding attention immediately. It also owns the same slice of the gate and up projections, so it can form those SiLU products without waiting.
+
+The remaining dependencies are explicit in the code. A dense projection needs every attention head. The next normalization needs the complete residual. Each down-projection row needs all gate products. The next layer needs the complete residual again. Four barriers per layer protect these reads. Each worker repeats the small normalization and activation quantization steps locally.
+
+```sh
+python3 replay.py chain-2 > local-team.csv
+python3 report.py --base t2 local-team.csv
+python3 report.py --base t1 local-team.csv
+```
+
+Here `t1` is serial, `t2` splits each operation between two workers and `chain2` uses the persistent team. In the [scaling results](results/README.md#thread-count-and-synchronization), elapsed time and process CPU time answer different questions. The former tells you how long a token took. The latter counts CPU time used by all threads, including time spent spinning.
 
 ## Reference check
 

@@ -6,6 +6,7 @@
 /qwen3-lab/run
 /qwen3-lab/test
 /qwen3-lab/reuse
+/qwen3-lab/scale
 /qwen3-lab/pipeline
 /qwen3-lab/pipeline-ref
 /qwen3-lab/speculate

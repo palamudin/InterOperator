@@ -3,6 +3,7 @@
 import argparse
 import csv
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,7 +28,7 @@ def recorded():
         raise ValueError("timings do not match the workload manifest")
     trials = 0
     for name, spec in RUNS.items():
-        info, data, counts = load(Path("results") / (name + ".csv"))
+        info, data, counts, _ = load(Path("results") / (name + ".csv"))
         work, threads, prefix, steps, seed = info
         tool, *args = spec.split()
         if tool == "run":
@@ -35,6 +36,11 @@ def recorded():
         elif tool == "reuse":
             count, rounds, pre, rng, *plans = args
             kind, nt = "known", "1"
+        elif tool == "scale":
+            team, rounds, count, pre, rng, *feature = args
+            kind, nt, plans = "scale", "mixed", ["t1", "t" + team]
+            if feature == ["chain"]:
+                plans.append("chain" + team)
         elif tool == "speculate":
             fixture, limit, rounds, rng, *widths = args
             plans = ["w" + w for w in widths]
@@ -95,6 +101,20 @@ def model_check(model):
                 raise ValueError("score vectors changed in " + plan)
             baseline = digest
             print(plan, digest, flush=True)
+    # Verify schedules after overwriting all uncommitted KV entries with NaNs.
+    # The one-round timings below are smoke tests, not performance estimates.
+    for task in (
+        ["./reuse", model, "6", "1", "3", "1", "panel", "reload", "share", "nohint"],
+        ["./scale", model, "3", "1", "2", "33", "2", "chain"],
+        ["./pipeline", model, "fixtures/repeat.ids", "1", "3", "0"],
+        ["./speculate", model, "fixtures/rows.ids", "16", "1", "4", "1", "4", "8"],
+    ):
+        subprocess.run(
+            task,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            env={**os.environ, "OMP_WAIT_POLICY": "PASSIVE"},
+        )
     for name in RUNS:
         if not name.startswith("greedy-"):
             continue

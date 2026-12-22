@@ -1,6 +1,6 @@
 # InterOperator
 
-**A CPU can fetch a weight before it knows what to multiply it by. Can it also do more useful work before that weight leaves the cache?**
+**A CPU can fetch a weight before it knows what to multiply it by. How much work can it do before that weight leaves the cache?**
 
 InterOperator tests both ideas on x86-64. Start with two assembly loops that differ only in their register dependencies. Then follow the same questions into a working [Qwen3-0.6B decoder](qwen3-lab/) that can generate text on one CPU thread.
 
@@ -19,7 +19,7 @@ x ──┬── gate projection ── SiLU ──┐
                                              W_down
 ```
 
-The down projection needs values from `h` before it can multiply them. But the address of the first row of `W_down` is already known once the model is loaded. **The arithmetic has a dependency that the memory request doesn't.**
+The down projection needs values from `h` before it can multiply them. The address of the first row of `W_down` is already known once the model is loaded. **The arithmetic has a dependency that the memory request doesn't.**
 
 That's the opportunity between operators. While the core finishes `h`, it could request the first few cache lines of `W_down`. If the lines arrive in time, the next operator starts with useful data nearby. Too early and the lines may get evicted. Too late and the core still waits.
 
@@ -69,7 +69,7 @@ Token order     A × [P0 P1 P2 ...]      B × [P0 P1 P2 ...]      C × [P0 P1 P2
 Panel order     P0 × [A B C]           P1 × [A B C]           P2 × [A B C] ...
 ```
 
-Both orders do the same products. In the second, the next use of a weight is only a few instructions away. This is a form of matrix blocking. [The schedule](qwen3-lab/reuse.hpp) preserves the order of every output sum and processes attention positions from left to right.
+Both orders do the same products. In the second, the CPU returns to the same bytes after processing just 1,088 bytes of weights. This is a form of matrix blocking. [The schedule](qwen3-lab/reuse.hpp) preserves the order of every output sum and processes attention positions from left to right.
 
 There's a catch. During ordinary generation we don't know B until the model finishes A. For a copy edit, we can often guess B from the source passage. [Prompt lookup](qwen3-lab/speculate.cpp) proposes that continuation, verifies it with the full model, accepts the matching prefix and discards the rest. A wrong guess costs computation. Only verified greedy choices reach the output.
 
@@ -89,6 +89,10 @@ All measurements below come from a shared Linux VM under KVM reporting an AMD EP
 | [Generate CSV rows](qwen3-lab/results/greedy-rows.csv), same policy | **0.85×** | Just 8 of 110 guesses matched. |
 
 The synthetic lab divides pooled median baseline time by pooled median candidate time. The model lab reports the median of the time ratios within shuffled rounds, so its ratios can differ from ratios of medians. The model rows above compare schedules **within InterOperator**. [Full results](qwen3-lab/results/README.md) include intervals, pilot runs and separate head-to-head tests with llama.cpp.
+
+### How does it compare with llama.cpp?
+
+We ran [two short, fixed continuations](qwen3-lab/results/README.md#against-a-separate-engine) with one CPU thread, one position per call, a full vocabulary projection and a greedy choice. InterOperator scored 14.09 and 13.31 positions/s. The prebuilt llama.cpp b13093 CPU release scored 11.03 and 9.87 on the same streams. Both paired ratios were about **1.30×**. These are measurements of two complete implementations on one virtual machine. The engines use different kernels and KV precisions. The tests cannot assign the difference to any one optimization.
 
 **Correctness.** The serial, assembly and striped paths gave identical score bytes for 199 fixed input positions. Against [llama.cpp b13093](qwen3-lab/REFERENCE.md), the decoder agreed on the top token at **197 of 199** positions. Both disagreements swapped the top two choices. A tiny numerical change can steer later generated text in another direction.
 
@@ -114,7 +118,9 @@ make -C qwen3-lab check         # compare vector kernels with a scalar reference
 | Do the dot products | [AVX2 intrinsics](qwen3-lab/kernel.hpp) or [GNU assembly](qwen3-lab/panel.S) operate directly on registers and cache lines. |
 | Choose the next token | C++ takes the largest vocabulary score, optionally verifies draft tokens, and returns committed IDs for display. |
 
-Linux handles memory mapping and thread scheduling. The CPU controls speculative execution, hardware prefetching and cache replacement. Our code controls instruction order, data layout, software hints and which inputs consume a weight while it is nearby. This work measures CPU wall time. GPU execution, energy use and bare-metal comparisons remain open.
+The [multithreaded experiment](qwen3-lab/team.hpp) assigns each worker a group of attention heads and a slice of feed-forward channels. It follows that work from projection to consumption, synchronizing where a later step really needs every worker's output. [The measurements](qwen3-lab/results/README.md#thread-count-and-synchronization) include elapsed time and the total CPU time spent per token.
+
+Linux handles memory mapping and thread scheduling. The CPU controls speculative execution, hardware prefetching and cache replacement. Our code controls instruction order, data layout, software hints and which inputs consume a weight while it is nearby. GPU execution, energy use and bare-metal comparisons remain open.
 
 ## Inspiration
 

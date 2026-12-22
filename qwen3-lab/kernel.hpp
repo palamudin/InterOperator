@@ -138,6 +138,10 @@ using Kernel = void(const Panel *, const X *, float *, int, int, const Options *
 extern "C" {
 extern Kernel panel_plain, panel_t0, panel_t1, panel_nta, panel_scale;
 }
+using PairKernel = void(const Panel *, const X **, float **, int, int, int);
+extern "C" {
+extern PairKernel pair_reload, pair_share, pair_plain;
+}
 struct Matrix {
     const Panel *data;
     int cols, count;

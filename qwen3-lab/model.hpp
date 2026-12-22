@@ -220,19 +220,21 @@ struct Decoder {
                 sn[pos * HEAD / 2 + i] = std::sin(theta);
             }
     }
-    void attention(int il, int pos, int nt, Work &w) {
+    // A worker can own a whole KV group and its associated query heads.
+    void attention(int il, int pos, int nt, Work &w, int first = 0, int last = KV) {
         const auto &l = m.layer[il];
         const auto off = size_t(il) * D * capacity;
         auto *k = keys.data() + off;
         auto *v = values.data() + off;
         auto *q = w.qkv;
         const float *c = cs.data() + pos * HEAD / 2, *s = sn.data() + pos * HEAD / 2;
-        for (int j = 0; j < KV; j++) {
+        for (int j = first; j < last; j++) {
             auto *dst = k + pos * D + j * HEAD;
             normalize(dst, q + 2 * D + j * HEAD, l.kn, HEAD);
             rotate(dst, c, s);
         }
-        std::memcpy(v + pos * D, q + 3 * D, D * sizeof(float));
+        std::memcpy(v + pos * D + first * HEAD, q + 3 * D + first * HEAD,
+                    size_t(last - first) * HEAD * sizeof(float));
         auto one = [&](int j) {
             float *query = q + j * HEAD;
             normalize(query, query, l.qn, HEAD);
@@ -262,10 +264,10 @@ struct Decoder {
         };
         if (nt > 1 && pos >= 32) {
 #pragma omp parallel for num_threads(nt) schedule(static)
-            for (int j = 0; j < Q; j++)
+            for (int j = first * (Q / KV); j < last * (Q / KV); j++)
                 one(j);
         } else
-            for (int j = 0; j < Q; j++)
+            for (int j = first * (Q / KV); j < last * (Q / KV); j++)
                 one(j);
     }
     int forward(int token, int pos, const Plan &pl, int nt, float *capture = nullptr,

@@ -4,6 +4,51 @@
 #include <vector>
 #include <random>
 using namespace io;
+// Give paired input lanes different data, odd output offsets and guard words.
+// The raw assembly adds into existing rows. Zero is the inference path.
+int check_pairs(const Panel *weights, int tiles) {
+    std::array<X, 8> x;
+    std::array<const X *, 8> inputs{};
+    std::array<std::vector<float>, 8> y, ref;
+    std::array<float *, 8> out{};
+    std::vector<float> v(FF);
+    constexpr float guard = -1234.25f;
+    int checked = 0;
+    for (int cols : {32, 128, D, 2 * D, FF}) {
+        for (int i = 0; i < 8; i++) {
+            for (int j = 0; j < cols; j++) {
+                int q = ((j * 71 + i * 29) % 255) - 127;
+                v[j] = i == 0 ? 0.0f : i == 1 ? ((j % 2) ? 127.0f : -127.0f) : q * float(i);
+            }
+            quantize(v.data(), x[i], cols);
+            inputs[i] = &x[i];
+            ref[i].assign(tiles * 32 + 2, guard);
+            y[i].resize(tiles * 32 + 2);
+            out[i] = y[i].data() + 1;
+        }
+        for (int n : {2, 4, 6, 8})
+            for (bool add : {false, true}) {
+                float start = add ? 1.25f : 0.0f;
+                for (int i = 0; i < n; i++) {
+                    std::fill_n(ref[i].data() + 1, tiles * 32, start);
+                    scalar(weights, cols / 32, tiles, x[i], ref[i].data() + 1, true);
+                }
+                for (auto kernel : {pair_reload, pair_share, pair_plain}) {
+                    for (int i = 0; i < n; i++) {
+                        std::fill_n(out[i], tiles * 32, start);
+                        y[i].front() = y[i].back() = guard;
+                    }
+                    kernel(weights, inputs.data(), out.data(), n, cols / 32, tiles);
+                    for (int i = 0; i < n; i++) {
+                        if (std::memcmp(y[i].data(), ref[i].data(), ref[i].size() * sizeof(float)))
+                            throw std::runtime_error("paired matrix mismatch");
+                    }
+                    checked++;
+                }
+            }
+    }
+    return checked;
+}
 int main() {
     std::mt19937 rng(402);
     const int tiles = 13;
@@ -70,5 +115,6 @@ int main() {
         }
     }
     std::printf("%d matrix checks passed (%zu row comparisons)\n", tried, tried * output.size());
+    std::printf("%d paired matrix checks passed\n", check_pairs(w.data(), tiles));
     return 0;
 }

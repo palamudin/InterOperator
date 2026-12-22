@@ -9,11 +9,19 @@ import numpy as np
 
 def load(path):
     data, blocks, info = {}, set(), None
-    order, counts = {}, {}
+    order, counts, cpu = {}, {}, {}
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
             rd = int(r["round"])
             cur = tuple(r[k] for k in ("work", "threads", "prefix", "steps", "seed"))
+            if r["work"] == "scale":
+                if (
+                    r["plan"] not in ("t" + r["threads"], "chain" + r["threads"])
+                    or int(r["cpu_ns"]) <= 0
+                ):
+                    raise ValueError("invalid worker or CPU count")
+                cpu.setdefault(r["plan"], []).append(int(r["cpu_ns"]) / int(r["steps"]) / 1e6)
+                cur = (cur[0], "mixed", *cur[2:])
             if info is None:
                 info = cur
             if cur != info or rd in data.get(r["plan"], {}):
@@ -42,7 +50,7 @@ def load(path):
         raise ValueError("incomplete file: " + str(path))
     if any(sorted(block) != list(range(len(data))) for block in order.values()):
         raise ValueError("invalid trial order")
-    return info, {k: np.array([v[i] for i in sorted(blocks)]) for k, v in data.items()}, counts
+    return info, {k: np.array([v[i] for i in sorted(blocks)]) for k, v in data.items()}, counts, cpu
 
 
 def estimates(a, b):
@@ -54,7 +62,7 @@ def estimates(a, b):
 
 
 def report(path, base):
-    info, data, counts = load(path)
+    info, data, counts, cpu = load(path)
     print(
         f"{path}  {info[0]}, {info[1]} thread(s), prefix {info[2]}, {info[3]} step(s), seed {info[4]}"
     )
@@ -62,7 +70,14 @@ def report(path, base):
         base = next(
             (
                 key
-                for key in ("serial", "w1", "a4" if info[0] == "decode" else "a0", "p4")
+                for key in (
+                    "serial",
+                    "w1",
+                    "t1",
+                    "reload",
+                    "a4" if info[0] == "decode" else "a0",
+                    "p4",
+                )
                 if key in data
             ),
             sorted(data)[0],
@@ -76,6 +91,8 @@ def report(path, base):
     for key, b in sorted(data.items(), key=lambda item: np.median(item[1])):
         p, lo, hi, wins = estimates(baseline, b)
         extra = ""
+        if key in cpu:
+            extra = f"  {np.median(cpu[key]):.3f} CPU ms/step"
         if key in counts:
             passes, lookups, drafted, accepted = counts[key]
             extra = (
