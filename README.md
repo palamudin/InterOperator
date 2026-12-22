@@ -1,13 +1,12 @@
 # InterOperator
 
-**A CPU can start fetching a weight before it knows what to multiply it by.**
+**A CPU can fetch a weight before it knows what to multiply it by. Can it also do more useful work before that weight leaves the cache?**
 
-InterOperator explores how to use that head start during LLM inference. For a fixed model and CPU, we can plan the order of memory requests and arithmetic across neighboring operators. The goal is to spend less of each token waiting for data or for the previous instruction to finish.
+InterOperator tests both ideas on x86-64. Start with two assembly loops that differ only in their register dependencies. Then follow the same questions into a working [Qwen3-0.6B decoder](qwen3-lab/) that can generate text on one CPU thread.
 
-[The idea](#the-idea) · [Inside the loop](#inside-the-loop) · [Measurements](#measurements) · [Run the experiments](#run-the-experiments)
+[The idea](#the-idea) · [Inside the loop](#inside-the-loop) · [What held up](#what-held-up) · [Run it](#run-it) · [Raw measurements](qwen3-lab/results/README.md)
 
-> **Research status**  
-> The [x86-64 lab](x86-chain-lab/) tests instruction dependencies and memory lookahead inside one matrix–vector operation. Carrying that lookahead across operators is the next experiment. The measurements below describe individual kernels.
+> **The strongest result came from changing the execution order.** On a 70-token prompt, processing up to eight positions together cut the median time to the first greedy choice from **3.95 s to 1.13 s**. All cached keys, values and final scores were identical. Moving prefetch hints across operator boundaries alone showed no repeatable end-to-end gain.
 
 ## The idea
 
@@ -61,48 +60,61 @@ prefetcht0 [rdi + 3200]
 
 This is a hint. The CPU can ignore it. Software knows the address from the layout, so it can issue the hint without guessing a branch or predicting a token. The experiment varies how far ahead to look and how much data to request.
 
-## Measurements
+### Reuse the panel while it is nearby
 
-The same instruction change that more than doubled throughput on a small FP32 matrix had little effect on the large one. For the large quantized matrix, requesting data early made the bigger difference.
+In the [real decoder](qwen3-lab/kernel.hpp), 1,088 bytes have a different meaning. They hold one **32 × 32 panel** of signed weights and 32 half-precision scales. Four vector registers accumulate contributions to 32 output neurons. For a known group of prompt tokens, the same weight panel can serve several different inputs before the loop advances.
 
-| Change | Weights | Before → after, ns per row | Throughput |
-| --- | ---: | ---: | ---: |
-| FP32, one accumulator → four | 16 KiB | 151.99 → 64.39 | **2.36×** |
-| FP32, one accumulator → four | 128 MiB | 388.52 → 395.34 | 0.98× |
-| Q8, one accumulator → four | 136 MiB | 200.69 → 198.25 | 1.01× |
-| Q8, add 1 KiB lookahead to four accumulators | 136 MiB | 198.25 → 128.75 | **1.54×** |
+```text
+Token order     A × [P0 P1 P2 ...]      B × [P0 P1 P2 ...]      C × [P0 P1 P2 ...]
+Panel order     P0 × [A B C]           P1 × [A B C]           P2 × [A B C] ...
+```
 
-A separate sweep found that fetching only the scale line two rows ahead gave **1.34×** throughput. Continuous prefetching 2 KiB ahead gave **1.67×** and then **1.55×** on a fresh run. The fastest distance changed between runs. It makes sense to tune this parameter on the target machine.
+Both orders do the same products. In the second, the next use of a weight is only a few instructions away. This is a form of matrix blocking. [The schedule](qwen3-lab/reuse.hpp) preserves the order of every output sum and processes attention positions from left to right.
 
-<details>
-<summary>How we measured and checked the results</summary>
+There's a catch. During ordinary generation we don't know B until the model finishes A. For a copy edit, we can often guess B from the source passage. [Prompt lookup](qwen3-lab/speculate.cpp) proposes that continuation, verifies it with the full model, accepts the matching prefix and discards the rest. A wrong guess costs computation. Only verified greedy choices reach the output.
 
-One Linux virtual machine under KVM reported an AMD EPYC 7763. One pinned thread processed synthetic rows of 1,024 weights. We shuffled variant order and collected 21 timed rounds on each of three virtual CPUs, one at a time. The table divides pooled median baseline time by pooled median candidate time. The fresh run used a fourth virtual CPU.
+## What held up
 
-The harness checks every row against a scalar reference before timing. Synthetic inputs keep both accumulation orders exactly representable. Real floating-point data can round differently. We measured wall time without hardware stall counters. The results cover this host and workload. A full decoder also pays for attention, activation quantization, sampling and other work.
+All measurements below come from a shared Linux VM under KVM reporting an AMD EPYC 7763. They use one pinned thread and warm weights. These are distinct workloads with distinct baselines.
 
-See the [method, variant names and raw data](x86-chain-lab/README.md).
+| Experiment | Measured result | What it tells us |
+| --- | ---: | --- |
+| [FP32, one sum → four](x86-chain-lab/README.md), 16 KiB | **2.36×** | Independent sums help on this small matrix. |
+| Same change, 128 MiB | **0.98×** | The benefit disappears when the matrix is much larger. |
+| [Q8, 1 KiB lookahead](x86-chain-lab/README.md), 136 MiB | **1.54×** | Earlier requests helped this streaming kernel. |
+| [Carry hints from gate/up to down](qwen3-lab/results/stripe-decode.csv), full decoder | **0.99×** | An early positive result did not repeat. |
+| [Score four known positions together](qwen3-lab/results/confirm-known-4.csv) | **2.80×** | Each panel serves four inputs, with full vocabulary scores at every position. |
+| [Process a 70-token prompt](qwen3-lab/results/prefill.csv), groups up to eight | **3.57×** | The prompt needs only one vocabulary projection at the end. |
+| [Generate a copy edit](qwen3-lab/results/greedy-edit.csv), up to seven guesses | **2.59×** | The model accepted 34 of 38 guesses. |
+| [Generate CSV rows](qwen3-lab/results/greedy-rows.csv), same policy | **0.85×** | Just 8 of 110 guesses matched. |
 
-</details>
+The synthetic lab divides pooled median baseline time by pooled median candidate time. The model lab reports the median of the time ratios within shuffled rounds, so its ratios can differ from ratios of medians. The model rows above compare schedules **within InterOperator**. [Full results](qwen3-lab/results/README.md) include intervals, pilot runs and separate head-to-head tests with llama.cpp.
 
-## Run the experiments
+**Correctness.** The serial, assembly and striped paths gave identical score bytes for 199 fixed input positions. Against [llama.cpp b13093](qwen3-lab/REFERENCE.md), the decoder agreed on the top token at **197 of 199** positions. Both disagreements swapped the top two choices. A tiny numerical change can steer later generated text in another direction.
 
-Use Linux x86-64 with AVX2, FMA and F16C, plus GCC, Make and Python 3.8 or newer. The lab generates its inputs locally.
+## Run it
+
+Use Linux x86-64 with AVX2, FMA, F16C, GCC and Make. The first two checks need no model download.
 
 ```sh
 git clone https://github.com/palamudin/InterOperator.git
-cd InterOperator/x86-chain-lab
-make report                         # Summarize the recorded runs
-make                                # Build the two experiments
-./bench > local-primary.csv
-./sweep > local-sweep.csv
-python3 summarize.py local-primary.csv
-python3 summarize.py local-sweep.csv
+cd InterOperator
+make -C x86-chain-lab report    # summarize the synthetic results with Python 3
+make -C qwen3-lab check         # compare vector kernels with a scalar reference
 ```
 
-## What would prove the idea?
+- [**Start with the assembly lab**](x86-chain-lab/README.md) to build the C harness, change an instruction and measure it on your machine.
+- [**Run Qwen3 locally**](qwen3-lab/README.md#try-it) to pack the official weights, try the text demo or reproduce a specific benchmark.
 
-Hold the kernels and weights fixed. Compare a feed-forward block that starts prefetching inside the down projection with one that issues the first hints while producing `h`. Check the outputs, time the entire block, then measure a decoder on the same token sequence. If moving a request earlier slows the producer by as much as it saves the consumer, the schedule has gained nothing.
+| Stage | What runs here |
+| --- | --- |
+| Prepare the model | [Python and NumPy](qwen3-lab/pack.py) verify the GGUF and pack its weights once in consumption order. |
+| Read a request | The [Python demo](qwen3-lab/demo.py) maps text to IDs using the model vocabulary. Benchmarks use stored IDs. |
+| Execute the model | [C++17](qwen3-lab/model.hpp) maps weights into memory, maintains the KV cache and schedules every layer. |
+| Do the dot products | [AVX2 intrinsics](qwen3-lab/kernel.hpp) or [GNU assembly](qwen3-lab/panel.S) operate directly on registers and cache lines. |
+| Choose the next token | C++ takes the largest vocabulary score, optionally verifies draft tokens, and returns committed IDs for display. |
+
+Linux handles memory mapping and thread scheduling. The CPU controls speculative execution, hardware prefetching and cache replacement. Our code controls instruction order, data layout, software hints and which inputs consume a weight while it is nearby. This work measures CPU wall time. GPU execution, energy use and bare-metal comparisons remain open.
 
 ## Inspiration
 

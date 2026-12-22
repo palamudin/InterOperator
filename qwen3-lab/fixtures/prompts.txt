@@ -1,0 +1,10 @@
+The capital of France is Paris.
+Once upon a time, there was a small robot who lived in a small village.
+The sky is blue today.
+When a processor knows the address of the next weight, it can ask the memory controller to fetch a cache line early.
+An integer is divisible by three precisely when the sum of its decimal digits is divisible by three.
+The distance between the first two panels is 1088 bytes. The third panel begins at byte offset 2176.
+def dot_product(xs, ys): return sum(a * b for a, b in zip(xs, ys))
+Le train entre en gare. Les voyageurs regardent la pluie tomber sur les rails.
+地球围绕太阳公转，月球围绕地球公转。
+A row of thirty-two lights switches on from left to right. The leftmost light turns off as soon as the rightmost one turns on. On the second pass each light stays on twice as long.

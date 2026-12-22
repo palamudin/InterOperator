@@ -1,3 +1,22 @@
 /x86-chain-lab/bench
 /x86-chain-lab/sweep
 /x86-chain-lab/local-*.csv
+
+# Build products, private model copies and local measurements
+/qwen3-lab/run
+/qwen3-lab/test
+/qwen3-lab/reuse
+/qwen3-lab/pipeline
+/qwen3-lab/pipeline-ref
+/qwen3-lab/speculate
+/qwen3-lab/oracle
+/qwen3-lab/ref/
+/qwen3-lab/.venv/
+/qwen3-lab/local-*.csv
+/qwen3-lab/*-top.txt
+*.gguf
+*.io8
+*.f32
+*.o
+__pycache__/
+.ruff_cache/

@@ -1,0 +1,5 @@
+repeat Repeat the words "red green blue" in this order twenty times, separated by spaces. Output just the repeated words.
+code Write a Python function that counts how often each word occurs in a list of words. Return only code.
+prose Why does a metal spoon feel colder than a wooden pencil at the same room temperature? Explain in one paragraph.
+rows Continue this CSV, one row per line, until 20. The first four rows are 1,apple 2,apple 3,apple 4,apple.
+edit Replace May with June in the following text. Return only the edited text. The workshop will take place on the second floor of the public library on May 12. Please bring your notebook and a pencil. The room will be open from nine in the morning until five in the afternoon.
